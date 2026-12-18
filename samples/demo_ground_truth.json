@@ -1,0 +1,43 @@
+{
+  "name": "合成演示单据（仅用于流程验证，不代表真实手写准确率）",
+  "default_year": 2026,
+  "products": "data/products.xlsx",
+  "items": [
+    {
+      "image": "samples/demo_slip.png",
+      "shop": "奥康",
+      "expected": [
+        {
+          "date": "2026-12-14",
+          "model": "82831",
+          "quantity": -2,
+          "price": 85
+        },
+        {
+          "date": "2026-12-15",
+          "model": "82511",
+          "quantity": -3,
+          "price": 76
+        },
+        {
+          "date": "2026-12-14",
+          "model": "BG23569",
+          "quantity": -1,
+          "price": 85
+        },
+        {
+          "date": "2026-12-14",
+          "model": "8666",
+          "quantity": -2,
+          "price": 85
+        },
+        {
+          "date": "2026-12-15",
+          "model": "KD8818",
+          "quantity": -1,
+          "price": 58
+        }
+      ]
+    }
+  ]
+}

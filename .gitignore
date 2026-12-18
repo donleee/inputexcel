@@ -1,0 +1,45 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Runtime data (keep sample products.xlsx)
+data/database.db
+data/database.db-*
+data/training/
+uploads/*
+!uploads/.gitkeep
+processed/*
+!processed/.gitkeep
+exports/*
+!exports/.gitkeep
+
+# Temporary and generated output
+node_modules/
+dist/
+build/
+coverage/
+.cache/
+.tmp/
+
+# Logs and editor files
+logs/
+*.pid
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.user
+*.suo

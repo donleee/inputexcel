@@ -1,0 +1,12 @@
+streamlit>=1.46,<2
+opencv-python>=4.8
+numpy>=1.26
+pillow>=10
+rapidocr-onnxruntime>=1.4.4
+pandas>=2.2
+openpyxl>=3.1
+pytest>=8
+
+# 可选：如环境已安装 PaddleOCR + PaddlePaddle，可设置
+# RETURN_APP_OCR_BACKEND=paddleocr 或 auto 使用 PaddleOCR 后端。
+# 默认 rapidocr 使用 PP-OCR 的 ONNX 模型，无需安装 PaddlePaddle。
