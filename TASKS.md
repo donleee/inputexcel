@@ -2,6 +2,98 @@
 
 ## Current Task
 
+### V1.10 妙搭云端：原图原位放大与双向拖动查看
+
+#### Goal
+
+把“放大查看”从独立弹窗改为直接作用于复核页“原始手写单据”卡片内的原图，并支持鼠标拖动和触屏左右、上下滑动查看局部；保留识别框点击定位、键盘聚焦、删除与忽略，不改识别数据与本地存储结构。
+
+#### Current Behavior
+
+复核页原图窗口虽可滚动，但“放大查看”会另开一个 Dialog，内层容器使用 `overflow-hidden`，用户只能切换缩放比例，无法像在原始单据上一样双向拖动或滑动。V1.10 已移除独立放大弹窗和顶部“放大查看”入口，将 100%–260% 缩放与“还原 100%”控件放入原始单据卡片；主 `SlipImageViewer` 接收 `zoom` 原位放大，鼠标/触控笔按住后更新 `scrollLeft/scrollTop` 平移，触屏交由 `touch-action: pan-x pan-y` 原生双向滑动，拖动通过 4px 阈值与 click capture 避免误触识别框；同时支持键盘方向键平移。缩放或切换图片时保持/重置合理视野，不改变 bbox、IndexedDB 与 SQLite。
+
+#### Expected Behavior
+
+1. 点击原图卡片内的放大/缩小按钮，只在原“原始手写单据”区域修改图片尺寸，不出现独立弹窗。
+2. 默认 100%，每次 ±20%，范围 100%–260%；“还原 100%”恢复适配宽度。
+3. 放大后或原图超出视口时，可用鼠标按住向左右/上下拖动画布，触屏可用左滑/右滑/上滑/下滑查看局部；滚动条与键盘方向键同样可用。
+4. 点击识别框仍定位右侧记录并居中；拖动结束后不会误触框；识别框键盘聚焦、删除/忽略与日期行为保持不变。
+5. 版本显示 V1.10，妙搭云端重新构建并发布；现有记录刷新后直接按新查看方式工作。
+
+#### Acceptance Criteria
+
+- [x] `ReviewPage.tsx` 移除独立放大 Dialog，缩放控件位于原始手写单据卡片并原位传入 `SlipImageViewer`
+- [x] `SlipImageViewer.tsx` 支持鼠标/触控笔拖拽平移、触屏双向滑动、键盘方向键平移和拖动防误触，保留框点击/聚焦与空心样式
+- [x] `APP_VERSION` 更新为 `V1.10`，`tests/ui-regressions.test.mjs` 覆盖原位缩放、无弹窗、拖拽平移与防误触
+- [x] 妙搭 `npm test`（72 项）、`type:check`、`oxlint`、`stylelint`、Nest/Vite 生产构建通过
+- [x] 提交 `6ef1db5` 推送 `sprint/default`；Release `7720996128846843150` 状态 `finished`、`error_logs=[]`
+- [x] 线上验证：页面版本 `V1.10`；100% → 120% 原位缩放无 Dialog，鼠标斜向拖动后 `scrollLeft 32.8 → 112`、`scrollTop 0 → 82.4`，还原 100%；拖动识别框保持蓝色未误选，单击识别框仍定位并高亮
+- [x] 根目录 `scripts/verify.ps1` 退出码 0（Python 182 项通过）
+
+## 历史任务（V1.9）
+
+### V1.9 妙搭云端：销售清单逐格识别与数量规则修复
+
+#### Goal
+
+修复妙搭云端 V1.8 对“销售清单”多列手写格误配对的问题：每个手写格只生成一条记录，同一行左右相邻的两个型号不得合并进同一个框或互相当作数量；无等号按数量 1 计（`-1`），有等号按等号后的数字记录，有加法先求和，并发布线上 V1.9。
+
+#### Current Behavior
+
+V1.8 的识别 Prompt 允许按“同一行左右两列分别写型号和数量”识别，导致复核框横跨相邻两格，并把相邻型号写入数量列（如 `80031` 数量 `-6330`、`999=2` 数量 `-60283`）。V1.9 已改为逐“格”识别：同一行左右相邻型号绝不配对；`m` 只填纯型号；无等号 `q=-1`，`型号=数量` 取等号后数量，`2+1`/`2+1+1` 求和。客户端 `resolveModelQuantity` 在 `buildRecordFromOcr` 与带内收尾前兜底拆分 `m` 内嵌的 `=数量`、修复 `|q|>=1000` 的“型号当数量”，并保留 `q=-5` 等独立数量。`APP_VERSION` 为 `V1.9`，不改变 IndexedDB/SQLite 结构。历史图片不会自动重算，需对受影响图片执行“重新识别”。
+
+#### Expected Behavior
+
+1. 每个手写格独立识别为一条记录，bbox 只覆盖该格型号及紧随其后的等号/数量，不跨相邻格。
+2. 数量规则：无等号为 `-1`；等号后数字取负；`2+1`、`2+1+1` 先求和后取负；数量不得为相邻型号。
+3. 列优先复核顺序、导出、日期预填、删除/忽略与重新识别等既有行为保持不变。
+4. V1.9 云端发布完成；线上真实接口探测每格独立且无重叠框。
+
+#### Acceptance Criteria
+
+- [x] `server/capabilities/return-slip-image-to-json.json` Prompt 改为逐格识别，严格限定数量规则与 bbox 范围
+- [x] `client/src/lib/return-slip-business.ts` 新增 `resolveModelQuantity` 并接入 `buildRecordFromOcr`；`return-slip-ocr-merge.ts` 在带内去重/冲突前使用同一解析
+- [x] `APP_VERSION` 更新为 `V1.9`；`tests/return-slip-business.test.mjs`、`tests/return-slip-ocr-merge.test.mjs`、`tests/ui-regressions.test.mjs` 增加/更新回归
+- [x] 云端 `npm test` 72 项、`type:check`、`oxlint`、`stylelint`、Nest/Vite 生产构建通过
+- [x] 提交 `d36602f` 推送 `sprint/default`；Release `7720988059181321469` 状态 `finished`、`error_logs=[]`
+- [x] 线上真实接口探测目标图 `350_2`：局部带 46 条、0 个重叠框、框宽 30–60/1000；`80031`/`6330` 为 `-1`，`999=2` → `-2`，`557=2+1` → `-3`，`6687` → `-7`，`26816` → `-5`；复核页 112 个识别框背景透明、未选中 1px/选中 2px 轮廓，最大框宽 9% 原图
+- [x] 根目录 `scripts/verify.ps1` 通过
+
+## 历史任务（销售清单训练）
+
+### 分析 6 张“销售清单”新记录方式图片并生成训练数据
+
+#### Goal
+
+按用户新规则（只有型号、后面没有等号时数量为 1；数量可能写成 `2+1` 等加法）分析 6 张 2026-12-19 销售清单照片，与旧训练数据比对，生成待人工校对的训练数据集，并让本地解析器支持新规则。
+
+#### Current Behavior
+
+6 张新图（`C:\Users\Administrator\Desktop\2\微信图片_20261219161240_350_2.jpg` 等）为印刷“销售清单”表头被当作多列手写台账使用：宽列（序号 + 名称及规格）内常有左右两列手写记录，部分页面使用 7 列（006 使用备注列）；每格多为单独型号或 `型号=数量`，另有 `型号=2+1+1` 加法数量。`scripts/import_training_images.py` 新增 `--layout sales-list`：识别表头与合计行并跳过、宽格按墨迹空隙拆两列并保留内外边距、只保留有记录的后序列、备注有内容时保留；`scripts/training_calibrations.json` 追加 6 张新图的 SHA-256 与四角校准。数据集已生成到 `data/training/sales_lists_20261219`：6 张图、1272 个网格单元、793 个非空单格候选、736 条 OCR 预填；`label_text` 全部为空。`modules/data_parser.py` 支持无等号型号默认数量 1、数量加法求和、仍对歧义短文本送复核。妙搭云端 Prompt 与客户端解析兜底已同步同一规则并通过云端测试/类型检查/lint/生产构建，后续已纳入 V1.9 提交 `d36602f` 并发布云端。
+
+#### Expected Behavior
+
+1. 6 张销售清单照片完成 EXIF 转正、四角校准透视矫正、宽列拆分、单格裁切与 OCR 预填。
+2. 旧/新数据在记录格式、等号占比、加法数量、列结构与 OCR 覆盖率上可对比，新增分析文档 `docs/SALES_LIST_DATASET_20261219.md`。
+3. 本地解析：`557=2+1` → 数量 `-3`；`6330`（无等号）→ 数量 `-1`；歧义短文本和日期样文本不自动确认。
+4. 训练数据不把 OCR 预填当人工真值：`label_text` 为空，`label_status` 为 `needs_review`/`needs_label`，人工校对前不得用于模型微调或准确率验收。
+5. 旧数据集与旧测试保持通过；`scripts/verify.ps1` 退出码 0。
+6. 不自动修改云端 AI 模型或发布云端版本（本轮只同步源码并通过本地云端验证）。
+
+#### Acceptance Criteria
+
+- [x] `modules/data_parser.py` 支持 `型号=数量`、数量加法表达式、无等号合法型号默认 `quantity=-1`；单字符/短数字/日期样/歧义文本仍 `unresolved`
+- [x] `tests/test_parser.py` 新增无等号数量 1（数字/字母数字型号、多记录）、数量加法、日期样与歧义数字等回归；`pytest` 77 项通过
+- [x] `scripts/import_training_images.py` 支持 `--layout sales-list`，跳过表头/合计行、宽列拆两列并保留边距、保留有记录的备注列；`scripts/training_calibrations.json` 追加 6 张图校准
+- [x] `tests/test_training_dataset.py` 新增宽列拆分、单列保留、边缘网格线残留、表头/合计跳过、边距保留回归；8 项通过
+- [x] 生成 `data/training/sales_lists_20261219`：6 张图、1272 网格单元、793 个候选、736 条 OCR 预填；`label_text` 全部为空；表头/合计混入 0
+- [x] 新旧统计比对完成并写入 `docs/SALES_LIST_DATASET_20261219.md`（旧 988 候选/946 OCR/340 含等号 vs 新 793/736/27）
+- [x] README / PRODUCT / ARCHITECTURE / TASKS 同步新规则、数据集与对比结论
+- [x] 妙搭云端 Prompt 与客户端解析兜底同步规则（`npm test` 69 项、`type:check`、`oxlint`、`stylelint`、Nest/Vite 生产构建通过；后续在 V1.9 提交 `d36602f` 并发布）
+- [x] `scripts/verify.ps1` 通过（最终验收见 Status）
+
+## 历史任务（Windows 自动启动）
+
 ### 修复 Windows 重启后本地应用自动启动
 
 #### Goal
@@ -188,6 +280,10 @@
 
 ### Status
 
+COMPLETED（V1.9 妙搭云端已发布并在线验证：commit `d36602f`，Release `7720988059181321469`，`finished`、`error_logs=[]`。Prompt 改为逐格识别，`m` 只保留纯型号，无等号按数量 `-1`，有等号取等号后数字，`2+1`/`2+1+1` 先求和；相邻型号不再配对或作为数量，bbox 只框当前格。客户端 `resolveModelQuantity` 在 OCR 建档与带内收尾前兜底拆分内嵌等号、修复千位数级型号误当数量。云端 `npm test` 72 项、`type:check`、`oxlint`、`stylelint`、Nest/Vite 生产构建通过。线上真实接口对 `350_2` 局部行带返回 46 条、0 个重叠框、框宽 30–60/1000，`80031`/`6330` 为 `-1`、`999=2` 为 `-2`、`557=2+1` 为 `-3`、`6687` 为 `-7`、`26816` 为 `-5`；线上复核页 112 个识别框背景透明，未选中 1px、选中 2px，最大框宽 9% 原图。`scripts/verify.ps1` 通过。）
+
+COMPLETED（销售清单新记录方式分析/训练：6 张 2026-12-19 销售清单照片完成转正、四角校准、宽列拆两列与 OCR 预填，输出 `data/training/sales_lists_20261219`（6 张图、1272 网格单元、793 个非空单格候选、736 条 OCR 预填，`label_text` 全部为空，表头/合计混入 0）；与旧数据集对比写入 `docs/SALES_LIST_DATASET_20261219.md`（旧 988 候选/946 OCR/含等号 340，新 793/736/27，新格式 OCR 非空不含等号占 96.3%）；`modules/data_parser.py` 实现无等号型号默认数量 1、`2+1` 加法数量按总和取负；`scripts/import_training_images.py` 新增 `--layout sales-list`；`tests/test_parser.py` 77 项、`tests/test_training_dataset.py` 8 项通过；妙搭云端 Prompt/客户端解析兜底同步规则（后续在 V1.9 提交 `d36602f` 并发布，云端 `npm test` 72 项、`type:check`、`oxlint`、`stylelint`、Nest/Vite 生产构建通过）；`scripts/verify.ps1` 通过。）
+
 COMPLETED（Windows 自动启动修复：新增开机 S4U 任务 `HandwritingReturnSlipApp-Boot`（AtStartup、15 秒延迟、无浏览器）与登录任务 `HandwritingReturnSlipApp`（AtLogOn、10 秒延迟、打开浏览器），均配置失败重试 3 次/1 分钟；实测开机任务在会话 0 拉起 Streamlit、任务结束后服务存活且健康检查 200，登录任务在服务已运行时只打开浏览器、冷启动时在会话 1 拉起服务；临时任务名安装/卸载清理通过；`scripts/verify.ps1` 通过。）
 
 COMPLETED（V1.8 妙搭云端已发布并在线验证：Release `7720637659698580713`（commit `be6c944`，`finished`、`error_logs=[]`），线上页面版本 `V1.8`。移除独立“导出明细”页 `ExportPage`、`/export` 路由、侧栏“导出明细”入口与导出历史列表，并清理上传页“直接导出 Excel”和识别结果页“去导出 Excel”两处指向旧页的死链接；上传页已完成图片卡片“导出明细 Excel”与识别结果页“直接导出 Excel”保持不变，识别、复核、导出逻辑与 IndexedDB 结构未改动。线上验证：版本徽标 `V1.8`，导航仅“上传识别 / 识别结果”，页面无任何 `/export` 链接，访问 `/export` 显示“页面不存在”，上传卡片直导入口仍可用。`npm test` 67 项、`type:check`、`oxlint`、`stylelint`、Nest/Vite 生产构建及根目录 `scripts/verify.ps1`（168 项 Python 测试）全部通过。）
@@ -200,6 +296,9 @@ COMPLETED（V1.4 云端已发布并在线验证，Release `7720567526790991155`�
 
 ### Potential Follow-ups
 
+- 对 `data/training/sales_lists_20261219` 的 793 个候选逐条人工校对，写入 `label_text` 并标 `verified`；斜线、涂改和错裁标 `ignore`。
+- 人工核对销售清单 6 张图的日期列组归属（001 三组日期、005 顶部被裁切日期、006 备注列），再决定是否在运行链路自动继承。
+- 本地 Streamlit 运行链路目前仍按印刷网格整格 OCR；如需支持销售清单“宽列两列手写”的在线识别，需单独改为 sales-list 版式并验证。
 - 使用真实手写图片和至少 300 条人工标注记录验证日期、型号、数量准确率并校准阈值。
 - 对 `data/training/return_slips_20261218` 的 988 个候选单格逐条人工校对，处理跨列、跨边线或重复碎片并标记 `ignore`，把确认结果写入 `label_text`。
 - 人工标注规模达到要求后，再基于已核对数据评估是否微调专用手写识别模型。

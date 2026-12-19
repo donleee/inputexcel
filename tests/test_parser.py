@@ -82,12 +82,60 @@ class TestCellParsing:
         assert parsed.records[0].model == "82831"
         assert parsed.records[0].quantity == -2
 
-    def test_no_equals_needs_review(self):
+    def test_no_equals_defaults_quantity_to_one(self):
         parsed = parse_cell_text("82831")
+        assert parsed.kind == "records"
+        assert parsed.records[0].model == "82831"
+        assert parsed.records[0].quantity == -1
+        assert parsed.records[0].issues == []
+
+    def test_no_equals_numeric_model_three_digits(self):
+        parsed = parse_cell_text("6330")
+        assert parsed.kind == "records"
+        assert parsed.records[0].model == "6330"
+        assert parsed.records[0].quantity == -1
+
+    def test_no_equals_with_trailing_slash(self):
+        parsed = parse_cell_text("6007/")
+        assert parsed.kind == "records"
+        assert parsed.records[0].model == "6007"
+        assert parsed.records[0].quantity == -1
+
+    def test_no_equals_alphanumeric_model(self):
+        parsed = parse_cell_text("CSM26801-1")
+        assert parsed.kind == "records"
+        assert parsed.records[0].model == "CSM26801-1"
+        assert parsed.records[0].quantity == -1
+
+    def test_no_equals_newline_separated_models(self):
+        parsed = parse_cell_text("6330\n60253")
+        assert parsed.kind == "records"
+        assert [(r.model, r.quantity) for r in parsed.records] == [
+            ("6330", -1),
+            ("60253", -1),
+        ]
+
+    @pytest.mark.parametrize("text", ["37", "12.7", "12.24", "A"])
+    def test_ambiguous_no_equals_stays_unresolved(self, text):
+        parsed = parse_cell_text(text)
         assert parsed.kind == "unresolved"
         assert parsed.records[0].model is None
         assert parsed.records[0].quantity is None
-        assert "缺少等号或无法解析" in parsed.records[0].issues
+
+    def test_quantity_sum_expression(self):
+        parsed = parse_cell_text("557=2+1")
+        assert parsed.kind == "records"
+        assert len(parsed.records) == 1
+        assert parsed.records[0].model == "557"
+        assert parsed.records[0].quantity == -3
+        assert parsed.records[0].raw_text == "557=2+1"
+        assert parsed.records[0].issues == []
+
+    def test_quantity_sum_expression_multiple_terms(self):
+        parsed = parse_cell_text("6281 = 2 + 1 + 1")
+        assert parsed.kind == "records"
+        assert len(parsed.records) == 1
+        assert parsed.records[0].quantity == -4
 
     def test_partial_model_only(self):
         parsed = parse_cell_text("82831=")

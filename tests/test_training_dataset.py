@@ -16,6 +16,8 @@ from modules.table_detect import (
     erase_grid_lines,
 )
 from scripts.import_training_images import (
+    _build_sales_list_targets,
+    _split_wide_ink_crop,
     import_training_images,
     normalize_orientation,
 )
@@ -151,3 +153,85 @@ def test_erase_grid_lines_uses_local_paper_color():
     assert abs(line_color - nearby_paper) < 25
     assert line_color > 180
     assert dark_region < 80
+
+
+def test_split_wide_ink_crop_separates_two_handwritten_columns():
+    crop = np.full((60, 300, 3), 245, dtype=np.uint8)
+    crop[12:50, 8:70] = 30
+    crop[12:50, 180:270] = 30
+
+    parts = _split_wide_ink_crop(crop)
+
+    assert len(parts) == 2
+    assert parts[0].shape[1] == 77
+    assert parts[1].shape[1] == 106
+    assert int((parts[0] < 100).any(axis=2).sum()) == 38 * 62
+    assert int((parts[1] < 100).any(axis=2).sum()) == 38 * 90
+
+
+def test_split_wide_ink_crop_keeps_single_column():
+    crop = np.full((60, 300, 3), 245, dtype=np.uint8)
+    crop[12:50, 20:140] = 30
+
+    parts = _split_wide_ink_crop(crop)
+
+    assert len(parts) == 1
+    assert parts[0].shape == (60, 136, 3)
+    assert int((parts[0] < 100).any(axis=2).sum()) == 38 * 120
+
+
+def test_split_wide_ink_crop_ignores_edge_grid_line_residue():
+    crop = np.full((60, 300, 3), 245, dtype=np.uint8)
+    crop[12:50, 10:60] = 30
+    crop[12:50, 150:230] = 30
+    crop[:, 296:299] = 30
+
+    parts = _split_wide_ink_crop(crop)
+
+    assert len(parts) == 2
+    assert parts[0].shape[1] == 66
+    assert parts[1].shape[1] == 96
+    assert int((parts[0] < 100).any(axis=2).sum()) == 38 * 50
+    assert int((parts[1] < 100).any(axis=2).sum()) == 38 * 80
+
+
+def test_build_sales_list_targets_splits_wide_column_and_skips_header_footer():
+    image = np.full((500, 900, 3), 245, dtype=np.uint8)
+    grid = RectifiedGrid(
+        x_models=tuple(
+            GridLineModel(0.0, float(value))
+            for value in (40, 100, 420, 490, 560, 640, 720, 810)
+        ),
+        y_models=tuple(
+            GridLineModel(0.0, float(value))
+            for value in (40, 100, 160, 220, 280, 340, 400, 460)
+        ),
+        table_box=(40, 40, 810, 460),
+        image_width=900,
+        image_height=500,
+    )
+    cells = build_grid_cells(grid)
+    header_cells = [cell for cell in cells if cell.row == 0]
+    for cell in header_cells:
+        image[cell.y1 + 20 : cell.y1 + 44, cell.x1 + 8 : cell.x2 - 8] = 30
+    for row in (1, 2, 3):
+        row_cells = {cell.col: cell for cell in cells if cell.row == row}
+        wide = row_cells[1]
+        image[wide.y1 + 14 : wide.y1 + 46, wide.x1 + 6 : wide.x1 + 60] = 30
+        image[wide.y1 + 14 : wide.y1 + 46, wide.x1 + 190 : wide.x1 + 280] = 30
+        for col in (2, 3, 4, 5):
+            cell = row_cells[col]
+            image[
+                cell.y1 + 16 : cell.y1 + 44,
+                cell.x1 + 8 : cell.x2 - 8,
+            ] = 30
+    footer_cells = [cell for cell in cells if cell.row == 6]
+    for cell in footer_cells:
+        image[cell.y1 + 20 : cell.y1 + 44, cell.x1 + 8 : cell.x2 - 8] = 30
+
+    targets = _build_sales_list_targets(image, cells)
+
+    assert len(targets) == 3 * 6
+    assert {row for row, *_ in targets} == {1, 2, 3}
+    assert sorted({col for _, col, *_ in targets}) == [0, 1, 2, 3, 4, 5]
+    assert len({cell_id for _, _, cell_id, *_ in targets}) == 18

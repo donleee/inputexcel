@@ -48,6 +48,13 @@ FALLBACK_DETECTION_WIDTH = 1200
 TABLE_TOP_MARGIN = 0.02
 TABLE_SIDE_MARGIN = 0.04
 TABLE_BOTTOM_MARGIN = 0.02
+SALES_LIST_LAYOUT = "sales-list"
+GRID_LAYOUT = "grid"
+SALES_LIST_LAYOUTS = {GRID_LAYOUT, SALES_LIST_LAYOUT}
+SALES_LIST_PRINTED_COLUMNS = 7
+SALES_LIST_WIDE_COLUMN = 1
+SALES_LIST_MIN_COLUMN_ROWS = 3
+SALES_LIST_SPLIT_GAP_PX = 26
 CSV_COLUMNS = [
     "image_id",
     "cell_id",
@@ -340,6 +347,147 @@ def _extract_ink_crop(crop: np.ndarray) -> np.ndarray | None:
     return crop[y1:y2, x1:x2].copy()
 
 
+def _split_wide_ink_crop(crop: np.ndarray | None) -> list[np.ndarray]:
+    """Split the printed 名称及规格 cell into its two handwritten columns."""
+    if crop is None or crop.size == 0:
+        return []
+    gray = (
+        cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        if crop.ndim == 3
+        else crop
+    )
+    _, binary = cv2.threshold(
+        gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
+    )
+    profile = (binary > 0).sum(axis=0).astype(np.int64)
+    active = np.where(profile >= 2)[0]
+    if active.size == 0:
+        return [crop]
+    width = crop.shape[1]
+    margin = max(8, int(round(width * 0.03)))
+    interior = active[(active >= margin) & (active < width - margin)]
+    if interior.size == 0:
+        interior = active
+    start, end = int(interior[0]), int(interior[-1])
+    positions = active[(active >= start) & (active <= end)]
+    if positions.size == 0:
+        return [crop]
+    best_gap = 0
+    best_span: tuple[int, int] | None = None
+    previous = int(positions[0])
+    for position in positions[1:]:
+        position = int(position)
+        gap = position - previous - 1
+        if gap > best_gap:
+            best_gap = gap
+            best_span = (previous, position)
+        previous = position
+    padding = max(8, int(round(min(crop.shape[:2]) * 0.04)))
+    if best_span is None or best_gap < SALES_LIST_SPLIT_GAP_PX:
+        trimmed = crop[
+            :,
+            max(0, start - padding) : min(width, end + 1 + padding),
+        ]
+        return [trimmed.copy()]
+    left_end, right_start = best_span
+    left = crop[
+        :,
+        max(0, start - padding) : min(width, left_end + 1 + padding),
+    ].copy()
+    right = crop[
+        :,
+        max(0, right_start - padding) : min(width, end + 1 + padding),
+    ].copy()
+    return [part for part in (left, right) if part.size > 0]
+
+
+def _build_sales_list_targets(
+    cleaned: np.ndarray,
+    cells: Sequence[Any],
+) -> list[tuple[int, int, str, np.ndarray, tuple[int, int, int, int]]]:
+    """Build single-record cell crops for the 销售清单 layout.
+
+    Handwritten records live in the two halves of the printed 名称及规格
+    column plus the printed 单位/数量/单价/金额 columns. The printed 备注
+    column is included only when the page actually writes records in it.
+    """
+    printed = [
+        cell for cell in cells if cell.col < SALES_LIST_PRINTED_COLUMNS
+    ]
+    by_row: dict[int, dict[int, Any]] = {}
+    for cell in printed:
+        by_row.setdefault(cell.row, {})[cell.col] = cell
+    ink_cache: dict[tuple[int, int], np.ndarray | None] = {}
+
+    def ink(row: int, col: int) -> np.ndarray | None:
+        key = (row, col)
+        if key not in ink_cache:
+            cell = by_row.get(row, {}).get(col)
+            ink_cache[key] = (
+                _extract_ink_crop(
+                    crop_grid_cell(cleaned, cell, inset_pixels=2)
+                )
+                if cell is not None
+                else None
+            )
+        return ink_cache[key]
+
+    row_indexes = sorted(by_row)
+    if len(row_indexes) < 3:
+        return []
+    header_row = row_indexes[0]
+    for row in row_indexes:
+        if all(
+            ink(row, col) is not None
+            for col in range(SALES_LIST_PRINTED_COLUMNS)
+        ):
+            header_row = row
+            break
+    last_row = row_indexes[-1]
+    data_rows = [
+        row for row in row_indexes if header_row < row < last_row
+    ]
+    right_columns = [
+        col
+        for col in range(2, SALES_LIST_PRINTED_COLUMNS)
+        if sum(1 for row in data_rows if ink(row, col) is not None)
+        >= SALES_LIST_MIN_COLUMN_ROWS
+    ]
+
+    targets: list[
+        tuple[int, int, str, np.ndarray, tuple[int, int, int, int]]
+    ] = []
+    for row in data_rows:
+        wide_cell = by_row[row].get(SALES_LIST_WIDE_COLUMN)
+        wide_ink = ink(row, SALES_LIST_WIDE_COLUMN)
+        if wide_cell is not None and wide_ink is not None:
+            parts = _split_wide_ink_crop(wide_ink)
+            for index, part in enumerate(parts[:2]):
+                targets.append(
+                    (
+                        row,
+                        index,
+                        f"r{row:02d}c{index:02d}",
+                        part,
+                        wide_cell.box,
+                    )
+                )
+        for logical_col, printed_col in enumerate(right_columns, start=2):
+            cell = by_row[row].get(printed_col)
+            crop = ink(row, printed_col)
+            if cell is not None and crop is not None:
+                targets.append(
+                    (
+                        row,
+                        logical_col,
+                        f"r{row:02d}c{logical_col:02d}",
+                        crop,
+                        cell.box,
+                    )
+                )
+    return targets
+
+
 def _discover_images(source_dir: Path, explicit: Sequence[Path] | None) -> list[Path]:
     if explicit:
         paths = [Path(value).expanduser().resolve() for value in explicit]
@@ -371,7 +519,10 @@ def import_training_images(
     default_year: int = 2026,
     table_quads: Mapping[str, Sequence[Sequence[float]]] | None = None,
     calibration_reference_width: int = 1200,
+    layout: str = GRID_LAYOUT,
 ) -> dict[str, Any]:
+    if layout not in SALES_LIST_LAYOUTS:
+        raise ValueError(f"未知版式：{layout}")
     output = Path(output_dir).resolve()
     manifest_path = output / "manifest.json"
     if manifest_path.exists():
@@ -448,13 +599,27 @@ def import_training_images(
                 overlay_path,
                 draw_rectified_grid_overlay(rectified, grid, cells),
             )
-            for cell in cells:
-                crop = _extract_ink_crop(
-                    crop_grid_cell(cleaned, cell, inset_pixels=2)
-                )
-                if crop is None:
-                    continue
-                crop_name = f"{image_id}_{cell.cell_id}.png"
+            if layout == SALES_LIST_LAYOUT:
+                prepared = _build_sales_list_targets(cleaned, cells)
+            else:
+                prepared = []
+                for cell in cells:
+                    crop = _extract_ink_crop(
+                        crop_grid_cell(cleaned, cell, inset_pixels=2)
+                    )
+                    if crop is None:
+                        continue
+                    prepared.append(
+                        (
+                            cell.row,
+                            cell.col,
+                            cell.cell_id,
+                            crop,
+                            cell.box,
+                        )
+                    )
+            for row_index, col_index, cell_id, crop, box in prepared:
+                crop_name = f"{image_id}_{cell_id}.png"
                 crop_path = cells_dir / crop_name
                 write_image(crop_path, crop)
                 ocr_text = ""
@@ -468,14 +633,14 @@ def import_training_images(
                 annotations.append(
                     {
                         "image_id": image_id,
-                        "cell_id": cell.cell_id,
+                        "cell_id": cell_id,
                         "crop_path": f"cells/{crop_name}",
-                        "row": cell.row,
-                        "col": cell.col,
-                        "x1": cell.x1,
-                        "y1": cell.y1,
-                        "x2": cell.x2,
-                        "y2": cell.y2,
+                        "row": row_index,
+                        "col": col_index,
+                        "x1": box[0],
+                        "y1": box[1],
+                        "x2": box[2],
+                        "y2": box[3],
                         "ocr_text": ocr_text,
                         "ocr_confidence": ocr_confidence,
                         "label_text": "",
@@ -522,6 +687,7 @@ def import_training_images(
         "dataset": dataset_name,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "default_year": default_year,
+        "layout": layout,
         "label_policy": "ocr_prefill_requires_human_review",
         "calibration_reference_width": calibration_reference_width,
         "images": manifest_images,
@@ -577,6 +743,7 @@ def import_training_images(
                 f"- 矫正并检测表格：{detected_tables} 张",
                 f"- 网格单元格：{total_grid_cells}",
                 f"- 导出非空单格：{len(annotations)}",
+                f"- 版式：{'销售清单（名称及规格拆两列，备注列有内容时保留）' if layout == SALES_LIST_LAYOUT else '按印刷网格裁切'}",
                 "- `raw/`：用户原图副本，字节保持不变。",
                 "- `images/`：按 EXIF 转正后的 JPEG。",
                 "- `rectified/`：透视矫正图及擦除网格线后的裁切源图。",
@@ -612,6 +779,12 @@ def main() -> int:
     parser.add_argument("--year", type=int, default=2026)
     parser.add_argument("--no-ocr", action="store_true")
     parser.add_argument(
+        "--layout",
+        choices=sorted(SALES_LIST_LAYOUTS),
+        default=GRID_LAYOUT,
+        help="grid=按印刷网格直接裁切；sales-list=销售清单（名称及规格拆两列）",
+    )
+    parser.add_argument(
         "--calibrations",
         type=Path,
         default=None,
@@ -634,6 +807,7 @@ def main() -> int:
         default_year=args.year,
         table_quads=table_quads,
         calibration_reference_width=reference_width,
+        layout=args.layout,
     )
     totals = manifest["totals"]
     print(

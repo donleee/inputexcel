@@ -59,7 +59,7 @@ inputexcel/
 │  ├─ uninstall-autostart.ps1
 │  ├─ generate_demo_data.py
 │  ├─ import_training_images.py # 原图导入、矫正、网格裁切、OCR 预填与数据集清单
-│  ├─ training_calibrations.json # 6 张训练图片的表格四角校准（按原图 SHA-256）
+│  ├─ training_calibrations.json # 12 张训练图片的表格四角校准（按原图 SHA-256）
 │  └─ evaluate.py
 ├─ tests/
 └─ docs/
@@ -110,16 +110,17 @@ modules/*（纯业务/图像/IO 函数）
   → 透视矫正
   → 轨迹网格检测
   → 生成 rectified / clean / overlay
-  → 按网格四边形裁切单格
+  → 按版式裁切（grid 单格；sales-list 宽格拆两列、跳过表头合计行）
   → 提取有效墨迹并紧裁
   → 可选 RapidOCR 预填
   → manifest.json / annotations.csv / annotations.jsonl / splits.json
 ```
 
-- 训练数据脚本为 `scripts/import_training_images.py`，校准输入为 `scripts/training_calibrations.json`。
+- 训练数据脚本为 `scripts/import_training_images.py`，支持 `--layout grid`（默认）与 `--layout sales-list`（销售清单：宽列拆两列、只保留有记录的后序列、必要时保留备注列）。校准输入为 `scripts/training_calibrations.json`（旧 6 张退货网格 + 新 6 张销售清单）。
 - 数据集输出到 `data/training/<dataset_name>/`，包含 `raw/`、`images/`、`rectified/`、`overlays/`、`cells/` 与标注清单。
 - `label_text` 默认留空，`ocr_text` 只是预填建议；人类确认前，`label_status` 保持 `needs_label` 或 `needs_review`，不得用于模型微调或准确率验收。
 - `splits.json` 按整页划分 train / validation / test，避免同一页面的裁剪同时进入不同集合。
+- 已有数据集：`data/training/return_slips_20261218`（旧 6 张网格退货单）、`data/training/sales_lists_20261219`（新 6 张销售清单）；分析见 `docs/SALES_LIST_DATASET_20261219.md`。
 
 ## 核心数据契约
 

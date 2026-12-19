@@ -14,10 +14,15 @@ MODEL_PATTERN = (
 )
 MODEL_RE = re.compile(rf"^{MODEL_PATTERN}$")
 RECORD_RE = re.compile(
-    rf"(?P<model>{MODEL_PATTERN})\s*=+\s*(?P<qty>[+-]?\s*\d{{1,6}})(?!\d)"
+    rf"(?P<model>{MODEL_PATTERN})\s*=+\s*"
+    r"(?P<qty>[+-]?\s*\d{1,6}(?:\s*\+\s*\d{1,6})*)(?!\d)"
 )
 PARTIAL_MODEL_RE = re.compile(rf"(?P<model>{MODEL_PATTERN})\s*=+\s*$")
 PARTIAL_QTY_RE = re.compile(r"^=+\s*(?P<qty>[+-]?\s*\d{1,6})\s*$")
+DATE_LIKE_RE = re.compile(
+    r"^(?:\d{1,4}[./-]\d{1,2}(?:[./-]\d{1,2})?|\d{1,2}[./-]\d{1,2})$"
+)
+QUANTITY_EXPR_RE = re.compile(r"^[+-]?\d{1,6}(?:\+\d{1,6})*$")
 
 IGNORED_SYMBOLS = set("/\\|_—–−-×xX✓✔✗✘~^*+.,，。;；:：、")
 SUMMARY_KEYWORDS = ("合计", "总计", "小计", "汇总")
@@ -82,6 +87,21 @@ def normalize_quantity(raw: Any) -> int | None:
     return -value if value > 0 else value
 
 
+def normalize_quantity_expression(raw: Any) -> int | None:
+    """Parse a quantity written as a single number or an addition like 2+1."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return normalize_quantity(raw)
+    text = normalize_ocr_text(str(raw)).replace(" ", "")
+    if not QUANTITY_EXPR_RE.fullmatch(text):
+        return None
+    negative = text.startswith("-")
+    body = text.lstrip("+-")
+    total = sum(int(part) for part in body.split("+"))
+    return normalize_quantity(-total if negative else total)
+
+
 def is_valid_model(model: Any, max_length: int = 40) -> bool:
     if not isinstance(model, str):
         return False
@@ -118,6 +138,43 @@ def _add_zero_issue(record: ParsedRecord) -> None:
         record.issues.append("退货数量必须为负数")
 
 
+def _looks_like_model_only(token: str) -> bool:
+    if not token or len(token) < 2:
+        return False
+    if DATE_LIKE_RE.fullmatch(token):
+        return False
+    if not is_valid_model(token):
+        return False
+    if token.isdigit() and len(token) < 3:
+        return False
+    return True
+
+
+def _model_only_tokens(normalized: str) -> list[str]:
+    text = normalized.strip()
+    if not text:
+        return []
+    parts = [
+        part.strip()
+        for part in re.split(r"[\n,，;；]+", text)
+        if part.strip()
+    ]
+    if len(parts) == 1 and any(char.isspace() for char in parts[0]):
+        space_parts = parts[0].split()
+        if (
+            len(space_parts) > 1
+            and all(part.isdigit() and _looks_like_model_only(part) for part in space_parts)
+        ):
+            parts = space_parts
+    tokens: list[str] = []
+    for part in parts:
+        token = re.sub(r"\s+", "", part).strip("._-/\\|")
+        if not _looks_like_model_only(token):
+            return []
+        tokens.append(token)
+    return tokens
+
+
 def parse_cell_text(text: str | None) -> ParsedCell:
     raw_text = "" if text is None else str(text).strip()
     normalized = normalize_ocr_text(text)
@@ -133,7 +190,7 @@ def parse_cell_text(text: str | None) -> ParsedCell:
 
     for match in RECORD_RE.finditer(normalized):
         model = match.group("model").strip("._-")
-        qty = normalize_quantity(match.group("qty"))
+        qty = normalize_quantity_expression(match.group("qty"))
         issues: list[str] = []
         if not model or not is_valid_model(model):
             issues.append("货号无效")
@@ -170,6 +227,22 @@ def parse_cell_text(text: str | None) -> ParsedCell:
                 )
             )
         return ParsedCell(kind="records", records=records, raw_text=raw_text)
+
+    model_only = _model_only_tokens(normalized)
+    if model_only:
+        return ParsedCell(
+            kind="records",
+            raw_text=raw_text,
+            records=[
+                ParsedRecord(
+                    model=token,
+                    quantity=-1,
+                    raw_text=token,
+                    sub_index=index,
+                )
+                for index, token in enumerate(model_only)
+            ],
+        )
 
     partial_model = PARTIAL_MODEL_RE.match(normalized)
     if partial_model:
